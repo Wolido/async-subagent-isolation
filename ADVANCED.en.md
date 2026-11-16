@@ -363,12 +363,12 @@ The main agent is trained (via `promptGuidelines`) to recognize the `[subagent-r
 While subagents run, a progress widget appears above the TUI editor, listing all in-flight tasks. Each row shows the taskId, agent name, current phase, and elapsed time:
 
 ```
-● 01912345-abcd... coder    ⚡ read...         01:23
+● 019ffdd3... coder    ⚡ read...         01:23
 ```
 
 The widget's time is a live "alive since" clock (`formatElapsed`, `MM:SS` only, overflowing past 99 minutes); the envelope and notification card show the final run duration (`formatDuration`). The two coexist with different semantics.
 
-The taskId in the widget row can be copied for `/subagent-watch` (watch a running task live), `/subagent-result` (view full result) or `/subagent-cancel` (cancel the task).
+The taskId in a widget row is collapsed to its first 8 characters by default (when two rows in the same frame share those 8 characters, every row switches to the first 8 characters + `...` + the last 4); click the uuid to expand it to the full id and copy it, for `/subagent-watch` (watch a running task live), `/subagent-result` (view full result) or `/subagent-cancel` (cancel the task).
 
 Click an agent's name in the bottom panel to open that task's browser view (fullscreen TUI only; in non-TUI mode use the command).
 

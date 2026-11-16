@@ -363,12 +363,12 @@ Other tasks in flight when this task ended: 1
 子 agent 运行时，TUI 编辑器上方会显示进度 widget，列出所有在飞任务。每行包含 taskId、agent 名称、当前阶段和耗时，例如：
 
 ```
-● 01912345-abcd... coder    ⚡ read...         01:23
+● 019ffdd3... coder    ⚡ read...         01:23
 ```
 
 widget 行的耗时是"存活至今"的实时时钟（`formatElapsed`，仅 `MM:SS`，可溢出 99 分钟）；信封与通知卡片的耗时是终态运行时长（`formatDuration`）。两者并存，语义不同。
 
-widget 行中的 taskId 可直接复制，用于 `/subagent-watch` 实时观察（仅限运行中）、`/subagent-result` 查看结果或 `/subagent-cancel` 取消任务。
+widget 行中的 taskId 默认折叠成前 8 位（同帧内前 8 位冲突时统一改用前 8 位 + `...` + 末 4 位）；点击 uuid 展开为完整 id 后再复制，用于 `/subagent-watch` 实时观察（仅限运行中）、`/subagent-result` 查看结果或 `/subagent-cancel` 取消任务。
 
 点击底部面板中的 agent 名字即打开该任务的浏览器视图（仅 fullscreen TUI；非 TUI 仍用命令）。
 

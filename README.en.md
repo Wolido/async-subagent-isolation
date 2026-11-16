@@ -202,10 +202,10 @@ The `taskId` is the session ID; reuse it later to continue the same task. **The 
 The subagent runs in a background process. A progress widget appears above the TUI editor, listing all in-flight tasks (taskId, agent, phase, elapsed time):
 
 ```
-● 01912345-abcd... coder    ⚡ read...         01:23
+● 019ffdd3... coder    ⚡ read...         01:23
 ```
 
-Click an agent's name in the bottom panel to open that task's browser view (fullscreen TUI only; in non-TUI mode use the command).
+The uuid is collapsed to its first 8 characters plus `...` by default; click the uuid to toggle expand/collapse. Click an agent's name in the bottom panel to open that task's browser view (fullscreen TUI only; in non-TUI mode use the command).
 
 ### 4. Result notification (`[subagent-result]`)
 

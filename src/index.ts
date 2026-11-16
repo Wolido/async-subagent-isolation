@@ -2399,6 +2399,9 @@ export class SubagentProgressManager {
 	// challenge's "最近进度距今" line. Kept separate from AgentProgress so the
 	// challenge can read it without touching widget render state.
 	private lastActivityAt = new Map<string, number>();
+	// Task ids whose uuid is expanded in the widget. Keyed by taskId so the state
+	// survives the 1Hz refresh; unregister() drops the entry.
+	private expandedTaskIds = new Set<string>();
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private ctx: ExtensionContext | null = null;
 	private widgetSet = false;
@@ -2435,6 +2438,7 @@ export class SubagentProgressManager {
 
 	unregister(sessionId: string): void {
 		this.lastActivityAt.delete(sessionId);
+		this.expandedTaskIds.delete(sessionId);
 		if (!this.agents.has(sessionId)) return;
 		this.agents.delete(sessionId);
 		if (this.agents.size === 0) {
@@ -2457,6 +2461,7 @@ export class SubagentProgressManager {
 	resetForTests(): void {
 		for (const id of [...this.agents.keys()]) this.unregister(id);
 		this.lastActivityAt.clear();
+		this.expandedTaskIds.clear();
 	}
 
 	refresh(): void {
@@ -2471,6 +2476,24 @@ export class SubagentProgressManager {
 		// Name column width adapts to the longest visible agent name (capped),
 		// so the phase and elapsed columns start at the same offset on every row.
 		const nameColWidth = Math.min(MAX_NAME_WIDTH, Math.max(...visible.map((a) => visibleWidth(a.name))));
+		// One label per visible row, computed once so renderRow and handleMouse hit
+		// zones use the same text (two independent computations would drift apart).
+		//
+		// taskId is a uuid v7: the first 8 hex chars are the high 32 bits of the
+		// 48-bit millisecond timestamp, so tasks dispatched within the same ~65.5s
+		// window necessarily share that prefix — and dispatching in parallel is the
+		// norm. If two visible rows collide, every row in the frame falls back to
+		// `${slice(0, 8)}...${slice(-4)}` so labels stay distinguishable and equal
+		// length. A taskless row (empty taskId) keeps its empty cell.
+		const truncated = visible.map((a) => a.taskId.slice(0, 8));
+		const prefixConflict = new Set(truncated.filter((p) => p !== "")).size !== truncated.filter((p) => p !== "").length;
+		const rows = visible.map((agent) => {
+			const tid = agent.taskId;
+			if (!tid) return { agent, tidLabel: "" };
+			if (this.expandedTaskIds.has(tid)) return { agent, tidLabel: tid };
+			const tidLabel = prefixConflict ? `${tid.slice(0, 8)}...${tid.slice(-4)}` : `${tid.slice(0, 8)}...`;
+			return { agent, tidLabel };
+		});
 		// Note: the factory closes over `theme`; between a theme change and the next
 		// refresh (≤1s) the widget may briefly use the stale theme. The 1Hz timer
 		// replaces the factory on every tick, so this self-heals.
@@ -2488,12 +2511,12 @@ export class SubagentProgressManager {
 				if (labelWidth + 1 > width) return bottomBorder.render(width)[0];
 				return borderColor("─") + theme.fg("accent", label) + borderColor("─".repeat(width - labelWidth - 1));
 			};
-			const renderRow = (a: AgentProgress, width: number): string => {
+			const renderRow = (a: AgentProgress, tidLabel: string, width: number): string => {
 				const nameCol = fitNameColumn(a.name, nameColWidth);
 				const phaseCol = truncateToWidth(formatPhase(a.phase), 20, "...", true);
 				const toolHint = a.recentTools.length > 0 ? `  → ${a.recentTools[a.recentTools.length - 1]}` : "";
 				const line =
-					`${theme.fg("success", "●")} ${theme.fg("dim", a.taskId)} ${nameCol} ${theme.fg("warning", phaseCol)} ${formatElapsed(a.startedAt)}` +
+					`${theme.fg("success", "●")} ${theme.fg("dim", tidLabel)} ${nameCol} ${theme.fg("warning", phaseCol)} ${formatElapsed(a.startedAt)}` +
 					(toolHint ? theme.fg("dim", toolHint) : "");
 				return truncateToWidth(line, width);
 			};
@@ -2504,10 +2527,11 @@ export class SubagentProgressManager {
 			return {
 				render: (width: number) => [
 					renderTopBorder(width),
-					...visible.map((a) => renderRow(a, width)),
+					...rows.map((r) => renderRow(r.agent, r.tidLabel, width)),
 					...bottomBorder.render(width),
 				],
-				// Left-clicking a task's name column opens that task in the web viewer.
+				// Left-clicking the uuid cell toggles collapsed/expanded; left-clicking
+				// the name column opens that task in the web viewer.
 				handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
 					const ctx = this.ctx;
 					if (!ctx) return undefined;
@@ -2515,11 +2539,22 @@ export class SubagentProgressManager {
 					// Row 0 is the top border; y=1 maps to the first task row. The
 					// bottom border and out-of-range rows are never consumed.
 					const rowIndex = event.y - 1;
-					if (rowIndex < 0 || rowIndex >= visible.length) return undefined;
-					const agent = visible[rowIndex];
+					if (rowIndex < 0 || rowIndex >= rows.length) return undefined;
+					const { agent, tidLabel } = rows[rowIndex];
+					// uuid hit zone: the display-column span of the currently shown label,
+					// right after "● ". A click toggles the expansion and refreshes at once,
+					// without waiting for the 1Hz timer.
+					const uuidStart = visibleWidth("● ");
+					const uuidEnd = Math.min(event.width, uuidStart + visibleWidth(tidLabel));
+					if (event.x >= uuidStart && event.x < uuidEnd) {
+						if (this.expandedTaskIds.has(agent.taskId)) this.expandedTaskIds.delete(agent.taskId);
+						else this.expandedTaskIds.add(agent.taskId);
+						this.refresh();
+						return { handled: true };
+					}
 					// Hit zone is the display-column span of the (possibly truncated)
-					// name column, right after "● " + taskId + " ".
-					const prefixWidth = visibleWidth("● ") + visibleWidth(agent.taskId) + visibleWidth(" ");
+					// name column, right after "● " + currently shown label + " ".
+					const prefixWidth = uuidStart + visibleWidth(tidLabel) + visibleWidth(" ");
 					const end = Math.min(event.width, prefixWidth + nameColWidth);
 					if (event.x < prefixWidth || event.x >= end) return undefined;
 					// Kick the async open off synchronously: concurrent clicks dedupe

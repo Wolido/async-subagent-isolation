@@ -202,10 +202,10 @@ Dispatched coder. taskId: 01912345-6789-7abc-8def-0123456789ab
 子 agent 在后台独立进程运行。TUI 编辑器上方显示进度 widget，实时列出所有在飞任务（taskId、agent、当前阶段、耗时）：
 
 ```
-● 01912345-abcd... coder    ⚡ read...         01:23
+● 019ffdd3... coder    ⚡ read...         01:23
 ```
 
-点击底部面板中的 agent 名字即打开该任务的浏览器视图（仅 fullscreen TUI；非 TUI 仍用命令）。
+uuid 默认折叠为前 8 位加 `...`，点击 uuid 切换展开/收起。点击底部面板中的 agent 名字即打开该任务的浏览器视图（仅 fullscreen TUI；非 TUI 仍用命令）。
 
 ### 4. 结果通知（`[subagent-result]`）
 
