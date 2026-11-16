@@ -5,11 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.15.1] - 2026-11-16
 
 ### Changed
 
-- 进度 widget 每行的 taskId 默认折叠成前 8 位加 `...`（如 `019ffdd3...`），不再占满整行。taskId 是 uuid v7，前 8 位十六进制即 48 位毫秒时间戳的高 32 位，同一约 65.5 秒窗口内派发的任务前 8 位必然相同，而并行派发是常态，因此同一帧可见行中出现前 8 位冲突时，该帧所有行统一改用前 8 位 + `...` + 末 4 位（如 `019ffdd3...bd60`），保证同帧标签等长且可区分。点击 uuid 区域即时切换展开/收起，展开态显示完整 36 字符 id（展开状态按 taskId 保存在 manager 内，1Hz 刷新后保持，任务注销时清除）；点击 agent 名字列打开浏览器视图的行为不变。文档（README / ADVANCED 中英）示例行与说明同步改为折叠态，并说明展开后再复制完整 id 用于 `/subagent-watch`、`/subagent-result`、`/subagent-cancel`。
+- The progress widget now collapses each row's taskId by default: a row shows the first 8 characters plus `...` (e.g. `019ffdd3...`) instead of the full 36-character id. A taskId is a uuid v7, so its first 8 hex characters are the high 32 bits of the 48-bit millisecond timestamp — tasks dispatched within the same ~65.5-second window necessarily share that prefix, and parallel dispatch is the norm. When two visible rows collide, every row in that frame switches to the first 8 characters plus `...` plus the last 4 (e.g. `019ffdd3...bd60`), so labels stay distinguishable and equal length. Left-clicking the uuid cell toggles that row between collapsed and the full 36-character id; the expansion is keyed by taskId, survives the 1 Hz refresh, and is cleared when the task is unregistered. Left-clicking the agent name still opens the task in the web viewer. Docs (README and ADVANCED, both languages) now show the collapsed row and explain that the full id must be expanded before copying it for `/subagent-watch`, `/subagent-result` or `/subagent-cancel`.
 
 ## [1.15.0] - 2026-11-05
 
