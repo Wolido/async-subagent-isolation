@@ -3,15 +3,22 @@
  *
  * 目标功能（已实现，本文件正常情况下应全绿）：
  * 组件在 `render(width)` / `invalidate()` 之外提供可选 `handleMouse(event)`：
+ *  - taskId 默认折叠为 `slice(0, 8) + "..."`；同一帧可见行里若有两行的前 8 位
+ *    相同，则所有行统一改用 `slice(0, 8) + "..." + slice(-4)`；
+ *  - 展开态渲染完整 taskId（仍按 render 宽度截断），展开状态按 taskId 保存；
  *  - 仅响应 `event.type === "click" && event.button === "left"`；
  *  - `y=0`（上边框）或 `y >= 1 + visible.length`（下边框/越界）→ 返回 undefined，
  *    不消费事件；
- *  - 命中判定用 DISPLAY 列：`prefixWidth = visibleWidth("● ") + visibleWidth(taskId)
- *    + visibleWidth(" ")`，名字列区间 `[prefixWidth, min(event.width,
- *    prefixWidth + nameColWidth))`，命中当且仅当 `prefixWidth <= x < end`；
- *  - 命中 → 返回已处理结果，并异步确保进程级 web server 启动、打开平台
- *    opener 到 `${handle.url}#/t/<taskId>`；
+ *  - uuid 区：`[visibleWidth("● "), min(event.width, visibleWidth("● ") +
+ *    visibleWidth(当前显示的 tid 标签)))` → 切换展开/收起，返回已处理；
+ *  - 名字列区：起点 `visibleWidth("● ") + visibleWidth(当前显示的 tid 标签) +
+ *    visibleWidth(" ")`，区间 `[起点, min(event.width, 起点 + nameColWidth))`，
+ *    命中 → 返回已处理结果，并异步确保进程级 web server 启动、打开平台
+ *    opener 到 `${handle.url}#/t/<完整 taskId>`；
  *  - 未命中 → 返回 undefined，且不启动 server、不 spawn。
+ *
+ * 渲染与命中算共用同一份每帧标签文本（`{agent, tidLabel}`），避免两处各算一套
+ * 产生列偏移。
  *
  * 模块隔离沿用 test/subagent-web-command.test.ts 的成熟模式。
  */
@@ -60,8 +67,14 @@ const PORT = 43210;
 const TOKEN = "tok";
 const BASE_URL = `http://127.0.0.1:${PORT}/?t=${TOKEN}`;
 const SPAWN_OPTIONS = { detached: true, stdio: "ignore" };
-/** 名字列命中起点：`visibleWidth("● ") + visibleWidth(taskId) + visibleWidth(" ")`。 */
+/** 行首前缀（`●` + 一个空格）。 */
 const PREFIX_PREFIX = "● ";
+
+/** 单行（同帧内前 8 位无冲突）的折叠标签：`slice(0, 8) + "..."`。 */
+const shortLabel = (taskId: string) => `${taskId.slice(0, 8)}...`;
+
+/** 同帧内前 8 位冲突时所有行统一使用的标签：`slice(0, 8) + "..." + slice(-4)`。 */
+const conflictLabel = (taskId: string) => `${taskId.slice(0, 8)}...${taskId.slice(-4)}`;
 
 /** 36 字符 UUID 形 taskId（各任务等长，避免列偏移干扰）。 */
 function makeTaskId(n: number): string {
@@ -142,15 +155,30 @@ function displayColOf(row: string, needle: string): number {
 }
 
 /**
- * 单任务（已注册一个已知名字的 agent）名字列的命中区间：
- * `prefixWidth = visibleWidth("● ") + visibleWidth(taskId) + visibleWidth(" ")`，
- * `nameColWidth` 即该 agent 名字的显示宽度（上限 30），
- * `end = min(event.width, prefixWidth + nameColWidth)`。
+ * 当前帧 uuid 区命中区间：`[visibleWidth("● "), min(eventWidth,
+ * visibleWidth("● ") + visibleWidth(label)))`。
  */
-function nameColumnBounds(taskId: string, name: string, eventWidth: number) {
-	const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(taskId) + visibleWidth(" ");
+function uuidBounds(label: string, eventWidth: number) {
+	const start = visibleWidth(PREFIX_PREFIX);
+	return { start, end: Math.min(eventWidth, start + visibleWidth(label)) };
+}
+
+/**
+ * 单任务（已注册一个已知名字的 agent）名字列的命中区间：
+ * `prefixWidth = visibleWidth("● ") + visibleWidth(label) + visibleWidth(" ")`，
+ * `nameColWidth` 即该 agent 名字的显示宽度（上限 30），
+ * `end = min(eventWidth, prefixWidth + nameColWidth)`。
+ */
+function nameColumnBounds(label: string, name: string, eventWidth: number) {
+	const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(label) + visibleWidth(" ");
 	const nameColWidth = Math.min(30, visibleWidth(name));
 	return { prefixWidth, nameColWidth, end: Math.min(eventWidth, prefixWidth + nameColWidth) };
+}
+
+/** 渲染行里 taskId 单元格的文本（`● ` 之后、第一个空格之前）。 */
+function tidCellOf(row: string): string {
+	expect(row.startsWith(PREFIX_PREFIX), `任务行应以 "● " 开头：${JSON.stringify(row)}`).toBe(true);
+	return row.slice(PREFIX_PREFIX.length).split(" ")[0] ?? "";
 }
 
 /** 让异步点击体（ensure server / spawn）在 fake timers 下推进完毕。 */
@@ -272,11 +300,13 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 	describe("点击名字列（命中）", () => {
 		it("should open 'open' at the task route when the name column of a task row is clicked", async () => {
 			const taskId = makeTaskId(11);
+			const label = shortLabel(taskId);
 			const { component } = setup([{ id: taskId, name: "agent-a" }]);
 			const width = 200;
 			const row = component.render(width)[1];
-			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(taskId) + visibleWidth(" ");
-			expect(row.startsWith(`${PREFIX_PREFIX}${taskId}`), "任务行应以 ● + taskId 开头").toBe(true);
+			const { prefixWidth } = nameColumnBounds(label, "agent-a", width);
+			expect(row.startsWith(`${PREFIX_PREFIX}${label}`), "任务行应以 ● + 折叠后的 tid 标签开头").toBe(true);
+			expect(row, "行内不含完整 taskId").not.toContain(taskId);
 
 			const result = component.handleMouse?.(makeClick({ x: prefixWidth, y: 1, width }));
 
@@ -292,14 +322,14 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 	});
 
 	describe("点击未命中（不消费 / 不启动 / 不 spawn）", () => {
-		it("should ignore clicks that miss the name column without starting a server or spawning", async () => {
+		it("should ignore clicks that miss both the uuid and the name column without starting a server or spawning", async () => {
 			const taskId = makeTaskId(21);
 			const { component } = setup([{ id: taskId, name: "agent-a", recentTools: ["bash ls -la"] }]);
 			const width = 240;
 			const lines = component.render(width);
 			const visibleCount = lines.length - 2; // 上/下边框各一行
 			const row = lines[1];
-			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(taskId) + visibleWidth(" ");
+			const { prefixWidth } = nameColumnBounds(shortLabel(taskId), "agent-a", width);
 			const phaseCol = displayColOf(row, "(running...)");
 			// 推进过定时器，elapsed 实际为 MM:SS 形态（如 00:01）——按渲染结果定位，不写死。
 			const elapsedText = row.match(/\d{2}:\d{2}/)?.[0] ?? "";
@@ -308,8 +338,6 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			const bottomY = 1 + visibleCount;
 
 			const cases: Array<[string, any]> = [
-				["taskId 内 x=2", makeClick({ x: 2, y: 1, width })],
-				["taskId 内 x=3", makeClick({ x: 3, y: 1, width })],
 				["phase 列", makeClick({ x: phaseCol, y: 1, width })],
 				["elapsed 列", makeClick({ x: elapsedCol, y: 1, width })],
 				["tool hint 列", makeClick({ x: hintCol, y: 1, width })],
@@ -328,6 +356,23 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			expect(startWebServerMock, "未命中不得启动 web server").not.toHaveBeenCalled();
 			expect(spawnMock, "未命中不得 spawn 打开器").not.toHaveBeenCalled();
 		});
+
+		it("should toggle expansion instead of opening the web view when x=2/x=3 land inside the collapsed uuid cell", async () => {
+			const taskId = makeTaskId(22);
+			const { component, ctx } = setup([{ id: taskId, name: "agent-a" }]);
+			const width = 240;
+
+			const result = component.handleMouse?.(makeClick({ x: 2, y: 1, width }));
+			expect(result, "uuid 区内的点击应被消费（切换展开）").toEqual({ handled: true });
+			expect(tidCellOf(getWidgetComponent(ctx.ui.setWidget, mockTheme).render(width)[1]), "点击后该行应展开完整 taskId").toBe(
+				taskId,
+			);
+
+			await flushAsync();
+
+			expect(startWebServerMock, "uuid 区点击不得启动 web server").not.toHaveBeenCalled();
+			expect(spawnMock, "uuid 区点击不得 spawn 打开器").not.toHaveBeenCalled();
+		});
 	});
 
 	describe("名字列边界（命中/未命中）", () => {
@@ -337,7 +382,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			const taskId = makeTaskId(71);
 			const { component } = setup([{ id: taskId, name: NAME }]);
 			const width = 200;
-			const { prefixWidth } = nameColumnBounds(taskId, NAME, width);
+			const { prefixWidth } = nameColumnBounds(shortLabel(taskId), NAME, width);
 
 			const result = component.handleMouse?.(makeClick({ x: prefixWidth, y: 1, width }));
 
@@ -349,15 +394,18 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			expect(spawnMock.mock.calls[0][1][0]).toBe(`${BASE_URL}#/t/${taskId}`);
 		});
 
-		it("should miss when x === prefixWidth - 1 (the separator space after the taskId)", async () => {
+		it("should miss when x === prefixWidth - 1 (the separator space after the collapsed tid label)", async () => {
 			const taskId = makeTaskId(72);
 			const { component } = setup([{ id: taskId, name: NAME }]);
 			const width = 200;
-			const { prefixWidth } = nameColumnBounds(taskId, NAME, width);
+			const { prefixWidth } = nameColumnBounds(shortLabel(taskId), NAME, width);
+			expect(tidCellOf(component.render(width)[1]), "折叠态下名字列起点前的分隔空格紧跟折叠标签").toBe(
+				shortLabel(taskId),
+			);
 
 			const result = component.handleMouse?.(makeClick({ x: prefixWidth - 1, y: 1, width }));
 
-			expect(result, "taskId 后的分隔空格不得命中").toBeUndefined();
+			expect(result, "tid 折叠标签后的分隔空格不得命中").toBeUndefined();
 
 			await flushAsync();
 
@@ -369,7 +417,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			const taskId = makeTaskId(73);
 			const { component } = setup([{ id: taskId, name: NAME }]);
 			const width = 200;
-			const { end } = nameColumnBounds(taskId, NAME, width);
+			const { end } = nameColumnBounds(shortLabel(taskId), NAME, width);
 
 			const result = component.handleMouse?.(makeClick({ x: end, y: 1, width }));
 
@@ -385,7 +433,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			const taskId = makeTaskId(74);
 			const { component } = setup([{ id: taskId, name: NAME }]);
 			const width = 200;
-			const { end } = nameColumnBounds(taskId, NAME, width);
+			const { end } = nameColumnBounds(shortLabel(taskId), NAME, width);
 
 			const result = component.handleMouse?.(makeClick({ x: end - 1, y: 1, width }));
 
@@ -405,7 +453,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			const taskId = makeTaskId(81);
 			const { component } = setup([{ id: taskId, name: NAME }]);
 			const width = 200;
-			const { prefixWidth } = nameColumnBounds(taskId, NAME, width);
+			const { prefixWidth } = nameColumnBounds(shortLabel(taskId), NAME, width);
 			// 同一 x 在左键 click 下会命中（见边界用例），此处 type 非 click。
 			const result = component.handleMouse?.(
 				makeClick({ type: "press", button: "left", x: prefixWidth, y: 1, width }),
@@ -423,7 +471,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			const taskId = makeTaskId(82);
 			const { component } = setup([{ id: taskId, name: NAME }]);
 			const width = 200;
-			const { prefixWidth } = nameColumnBounds(taskId, NAME, width);
+			const { prefixWidth } = nameColumnBounds(shortLabel(taskId), NAME, width);
 
 			const result = component.handleMouse?.(
 				makeClick({ type: "click", button: "right", x: prefixWidth, y: 1, width }),
@@ -447,7 +495,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 				{ id: t2, name: "agent-b" },
 			]);
 			const width = 240;
-			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(t1) + visibleWidth(" ");
+			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(conflictLabel(t1)) + visibleWidth(" ");
 
 			// 连续两次点击（中间不 flush）：单例应拦下第二次 startWebServer。
 			const r1 = component.handleMouse?.(makeClick({ x: prefixWidth, y: 1, width }));
@@ -475,7 +523,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 				{ id: t3, name: "gamma" },
 			]);
 			const width = 240;
-			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(t1) + visibleWidth(" ");
+			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(conflictLabel(t1)) + visibleWidth(" ");
 
 			// y=1 → visible[0] = task1（上边框偏移 +1 已应用）；y=3 → visible[2] = task3。
 			component.handleMouse?.(makeClick({ x: prefixWidth, y: 1, width }));
@@ -494,7 +542,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			const taskId = makeTaskId(51);
 			const { component, notify } = setup([{ id: taskId, name: "agent-a" }]);
 			const width = 200;
-			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(taskId) + visibleWidth(" ");
+			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(shortLabel(taskId)) + visibleWidth(" ");
 			const expectedUrl = `${BASE_URL}#/t/${taskId}`;
 
 			component.handleMouse?.(makeClick({ x: prefixWidth, y: 1, width }));
@@ -513,7 +561,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			const taskId = makeTaskId(52);
 			const { component, notify } = setup([{ id: taskId, name: "agent-a" }]);
 			const width = 200;
-			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(taskId) + visibleWidth(" ");
+			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(shortLabel(taskId)) + visibleWidth(" ");
 			const expectedUrl = `${BASE_URL}#/t/${taskId}`;
 
 			component.handleMouse?.(makeClick({ x: prefixWidth, y: 1, width }));
@@ -531,7 +579,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			const taskId = makeTaskId(53);
 			const { component, notify } = setup([{ id: taskId, name: "agent-a" }]);
 			const width = 200;
-			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(taskId) + visibleWidth(" ");
+			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(shortLabel(taskId)) + visibleWidth(" ");
 			const expectedUrl = `${BASE_URL}#/t/${taskId}`;
 			spawnMock.mockImplementation((() => {
 				throw new Error("spawn failed");
@@ -549,7 +597,7 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 			const taskId = makeTaskId(54);
 			const { component, notify } = setup([{ id: taskId, name: "agent-a" }]);
 			const width = 200;
-			const { prefixWidth } = nameColumnBounds(taskId, "agent-a", width);
+			const { prefixWidth } = nameColumnBounds(shortLabel(taskId), "agent-a", width);
 			// startWebServer rejects（绑定失败）——命中先确保 server，再打开 URL。
 			startWebServerMock.mockImplementationOnce(() => Promise.reject(new Error("bind failed")));
 
@@ -565,12 +613,87 @@ describe("SubagentProgressManager — 进度组件鼠标点击", () => {
 		});
 	});
 
+	describe("uuid 折叠与点击展开", () => {
+		const NAME = "agent-a";
+
+		it("should expand the clicked row to the full taskId immediately", () => {
+			const taskId = makeTaskId(101);
+			const { component, ctx } = setup([{ id: taskId, name: NAME }]);
+			const width = 200;
+			const { start } = uuidBounds(shortLabel(taskId), width);
+			expect(tidCellOf(component.render(width)[1]), "首帧应折叠").toBe(shortLabel(taskId));
+
+			const result = component.handleMouse?.(makeClick({ x: start, y: 1, width }));
+
+			expect(result, "uuid 区点击应被消费").toEqual({ handled: true });
+			// 点击即时触发 refresh（不等 1Hz 定时器）——新组件已渲染完整 taskId。
+			expect(tidCellOf(getWidgetComponent(ctx.ui.setWidget, mockTheme).render(width)[1])).toBe(taskId);
+		});
+
+		it("should open the full taskId route when the name column of an expanded row is clicked", async () => {
+			const taskId = makeTaskId(102);
+			const { component, ctx } = setup([{ id: taskId, name: NAME }]);
+			const width = 200;
+
+			component.handleMouse?.(makeClick({ x: uuidBounds(shortLabel(taskId), width).start, y: 1, width }));
+			const expanded = getWidgetComponent(ctx.ui.setWidget, mockTheme);
+			const { prefixWidth } = nameColumnBounds(taskId, NAME, width);
+
+			const result = expanded.handleMouse?.(makeClick({ x: prefixWidth, y: 1, width }));
+			expect(result, "展开态名字列首格应命中").toBeDefined();
+
+			await flushAsync();
+
+			expect(spawnMock, "展开态名字列点击应调用平台打开器").toHaveBeenCalledTimes(1);
+			expect(spawnMock.mock.calls[0][1][0]).toBe(`${BASE_URL}#/t/${taskId}`);
+			expect(startWebServerMock, "展开态名字列命中应确保 web server 启动").toHaveBeenCalledTimes(1);
+		});
+
+		it("should not consume a click on the separator space right after the expanded taskId", async () => {
+			const taskId = makeTaskId(103);
+			const { component, ctx } = setup([{ id: taskId, name: NAME }]);
+			const width = 200;
+			expect(tidCellOf(component.render(width)[1]), "首帧应折叠").toBe(shortLabel(taskId));
+
+			component.handleMouse?.(makeClick({ x: uuidBounds(shortLabel(taskId), width).start, y: 1, width }));
+			const expanded = getWidgetComponent(ctx.ui.setWidget, mockTheme);
+			const separatorX = uuidBounds(taskId, width).end; // 完整 taskId 与名字列之间的分隔空格
+
+			const result = expanded.handleMouse?.(makeClick({ x: separatorX, y: 1, width }));
+
+			expect(result, "分隔空格既非 uuid 区也非名字列，不得消费").toBeUndefined();
+
+			await flushAsync();
+
+			expect(startWebServerMock, "未命中不得启动 web server").not.toHaveBeenCalled();
+			expect(spawnMock, "未命中不得 spawn 打开器").not.toHaveBeenCalled();
+			expect(tidCellOf(getWidgetComponent(ctx.ui.setWidget, mockTheme).render(width)[1]), "未命中不得收起").toBe(
+				taskId,
+			);
+		});
+
+		it("should collapse back when the last cell of the expanded taskId is clicked", () => {
+			const taskId = makeTaskId(104);
+			const { component, ctx } = setup([{ id: taskId, name: NAME }]);
+			const width = 200;
+
+			component.handleMouse?.(makeClick({ x: uuidBounds(shortLabel(taskId), width).start, y: 1, width }));
+			const expanded = getWidgetComponent(ctx.ui.setWidget, mockTheme);
+			const lastCellX = uuidBounds(taskId, width).end - 1;
+
+			const result = expanded.handleMouse?.(makeClick({ x: lastCellX, y: 1, width }));
+
+			expect(result, "展开态 uuid 区末格应命中").toEqual({ handled: true });
+			expect(tidCellOf(getWidgetComponent(ctx.ui.setWidget, mockTheme).render(width)[1])).toBe(shortLabel(taskId));
+		});
+	});
+
 	describe("窄宽度截断", () => {
 		it("should only hit the visible portion of the name column when the row is truncated", async () => {
 			const taskId = makeTaskId(61);
 			const longName = "a-very-very-long-agent-name-exceeding-limit";
 			const { component } = setup([{ id: taskId, name: longName }]);
-			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(taskId) + visibleWidth(" ");
+			const prefixWidth = visibleWidth(PREFIX_PREFIX) + visibleWidth(shortLabel(taskId)) + visibleWidth(" ");
 			const width = prefixWidth + 5; // 可见名字列只剩 5 列（nameColWidth 上限 30）
 			const fullNameColWidth = Math.min(30, visibleWidth(longName));
 			// 该 x 落在完整名字列内部（若没有 event.width 截断仍会命中），

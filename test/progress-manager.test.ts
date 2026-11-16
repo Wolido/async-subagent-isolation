@@ -43,6 +43,47 @@ function renderLastWidget(setWidgetMock: ReturnType<typeof vi.fn>, theme: unknow
 	return component.render(width);
 }
 
+/** 每行 taskId 单元格前的前缀（`●` + 一个空格，2 个显示列）。 */
+const TID_PREFIX = "● ";
+
+/** 单行（同帧内前 8 位无冲突）的折叠标签：`slice(0, 8) + "..."`。 */
+const shortLabel = (taskId: string) => `${taskId.slice(0, 8)}...`;
+
+/** 同帧内存在前 8 位相同的行时，所有行统一改用的标签：`slice(0, 8) + "..." + slice(-4)`。 */
+const conflictLabel = (taskId: string) => `${taskId.slice(0, 8)}...${taskId.slice(-4)}`;
+
+/**
+ * 渲染行中 taskId 单元格的文本（`● ` 之后、第一个空格之前）。
+ * taskless（taskId 为空）的行返回空串。
+ */
+function tidCell(row: string): string {
+	expect(row.startsWith(TID_PREFIX), `任务行应以 "● " 开头：${JSON.stringify(row)}`).toBe(true);
+	return row.slice(TID_PREFIX.length).split(" ")[0] ?? "";
+}
+
+/** 实例化最近一次注册的 widget 工厂（点击会立即 refresh 并重注册工厂，需重新取用）。 */
+function lastComponent(setWidgetMock: ReturnType<typeof vi.fn>, theme: unknown): any {
+	return getLastFactory(setWidgetMock)({}, theme) as any;
+}
+
+/** 构造一次左键 click 事件（其余字段填齐，模拟 TuiMouseEvent）。 */
+function makeClick(overrides: Record<string, unknown>) {
+	return {
+		type: "click",
+		button: "left",
+		x: 0,
+		y: 1,
+		screenX: 0,
+		screenY: 0,
+		width: 120,
+		height: 24,
+		shift: false,
+		alt: false,
+		ctrl: false,
+		...overrides,
+	} as any;
+}
+
 describe("formatElapsed", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
@@ -244,7 +285,7 @@ describe("SubagentProgressManager", () => {
 	});
 });
 
-describe("SubagentProgressManager — taskId visibility in widget rows", () => {
+describe("SubagentProgressManager — taskId 在 widget 行内默认折叠显示", () => {
 	let mockTheme: ReturnType<typeof createMockTheme>;
 
 	beforeEach(() => {
@@ -256,7 +297,7 @@ describe("SubagentProgressManager — taskId visibility in widget rows", () => {
 		vi.useRealTimers();
 	});
 
-	it("should include the taskId (sessionId) in the rendered row for a registered agent", () => {
+	it("should render the taskId collapsed to its first 8 chars plus '...' for a registered agent", () => {
 		const taskId = "019ffdd3-3eb5-733d-b481-a53e5292bd40";
 		const manager = new SubagentProgressManager();
 		const ctx = createMockCtx();
@@ -269,18 +310,20 @@ describe("SubagentProgressManager — taskId visibility in widget rows", () => {
 		const dataLines = lines.slice(1, -1);
 
 		expect(dataLines.length).toBe(1);
-		expect(dataLines[0]).toContain(taskId);
+		expect(dataLines[0]).toContain("019ffdd3...");
+		expect(dataLines[0]).not.toContain(taskId);
 
 		manager.unregister(taskId);
 	});
 
-	it("should display each agent's own taskId when multiple agents are registered", () => {
+	it("should display each agent's own collapsed taskId when multiple agents share the first 8 chars", () => {
 		const taskId1 = "019ffdd3-3eb5-733d-b481-a53e5292bd41";
 		const taskId2 = "019ffdd3-3eb5-733d-b481-a53e5292bd42";
 		const manager = new SubagentProgressManager();
 		const ctx = createMockCtx();
 
 		manager.register(ctx, taskId1, "alpha");
+		vi.advanceTimersByTime(1000);
 		manager.register(ctx, taskId2, "beta");
 
 		vi.advanceTimersByTime(1000);
@@ -290,19 +333,19 @@ describe("SubagentProgressManager — taskId visibility in widget rows", () => {
 
 		expect(dataLines.length).toBe(2);
 
-		// Each row must contain its own taskId
+		// Each row must carry its own label (prefix conflict -> slice(-4) suffix).
 		const rowWithAlpha = dataLines.find((line) => line.includes("alpha"));
 		const rowWithBeta = dataLines.find((line) => line.includes("beta"));
 		expect(rowWithAlpha).toBeDefined();
 		expect(rowWithBeta).toBeDefined();
-		expect(rowWithAlpha!).toContain(taskId1);
-		expect(rowWithBeta!).toContain(taskId2);
+		expect(rowWithAlpha!).toContain("019ffdd3...bd41");
+		expect(rowWithBeta!).toContain("019ffdd3...bd42");
 
 		manager.unregister(taskId1);
 		manager.unregister(taskId2);
 	});
 
-	it("should still render a valid UUID v7 taskId in the rendered row", () => {
+	it("should still render a valid UUID v7 taskId as an 8-char prefix plus '...'", () => {
 		const taskId = "019ffdd3-3eb5-733d-b481-a53e5292bd43";
 		const manager = new SubagentProgressManager();
 		const ctx = createMockCtx();
@@ -315,7 +358,7 @@ describe("SubagentProgressManager — taskId visibility in widget rows", () => {
 		const dataLines = lines.slice(1, -1);
 
 		expect(dataLines.length).toBe(1);
-		expect(dataLines[0]).toContain(taskId);
+		expect(tidCell(dataLines[0])).toMatch(/^[0-9a-f]{8}\.\.\.$/);
 
 		manager.unregister(taskId);
 	});
@@ -371,7 +414,7 @@ describe("SubagentProgressManager — full agent name display (red phase)", () =
 		manager.unregister("019ffdd3-3eb5-733d-b481-a53e5292bd51");
 	});
 
-	it("should keep taskId fully visible alongside full agent name (regression lock)", () => {
+	it("should keep the collapsed taskId label visible alongside the full agent name (regression lock)", () => {
 		const taskId = "019ffdd3-3eb5-733d-b481-a53e5292bd52";
 		const longName = "diagrammer";
 		const manager = new SubagentProgressManager();
@@ -384,8 +427,8 @@ describe("SubagentProgressManager — full agent name display (red phase)", () =
 		const lines = renderLastWidget(ctx.ui.setWidget, mockTheme, 120);
 		const dataLines = lines.slice(1, -1);
 
-		// Green: taskId should remain fully visible
-		expect(dataLines[0]).toContain(taskId);
+		// Green: the collapsed taskId label stays fully visible (single row -> short form).
+		expect(tidCell(dataLines[0])).toBe(shortLabel(taskId));
 
 		manager.unregister(taskId);
 	});
@@ -439,8 +482,9 @@ describe("SubagentProgressManager — aligned columns in widget rows", () => {
 	};
 
 	/** The raw text between the end of `taskId` and the phase glyph (padded name column + one separator space). */
-	const nameRegion = (row: string, taskId: string) => {
-		const taskEnd = row.indexOf(taskId) + taskId.length;
+	const nameRegion = (row: string) => {
+		// 标签长度随帧变化（折叠/展开、是否冲突兜底），因此按渲染结果定位而非写死。
+		const taskEnd = TID_PREFIX.length + tidCell(row).length;
 		return row.slice(taskEnd + 1, row.indexOf("⚡"));
 	};
 
@@ -649,11 +693,11 @@ describe("SubagentProgressManager — aligned columns in widget rows", () => {
 		// The name region is the name plus the separator space — no ellipsis,
 		// no padding. (Scoped to the name region, not the whole row: the phase
 		// column itself ends with "...", e.g. "⚡ read...".)
-		expect(nameRegion(row30, TASK_1)).toBe(name30 + " ");
+		expect(nameRegion(row30)).toBe(name30 + " ");
 
 		// A 31-char name exceeds the cap: cut to 27 chars + "..." (30 cols in
 		// total), never shown in full.
-		expect(nameRegion(row31, TASK_2)).toBe("b".repeat(27) + "..." + " ");
+		expect(nameRegion(row31)).toBe("b".repeat(27) + "..." + " ");
 		expect(row31).not.toContain(name31);
 
 		// Mixed with a short name, all rows still start their phase text at the
@@ -691,7 +735,7 @@ describe("SubagentProgressManager — aligned columns in widget rows", () => {
 		// The over-wide CJK name (40 display cols) is truncated with an ellipsis
 		// and padded back up to the cap: every name region is exactly 30 display
 		// cols plus the separator space.
-		const cjkRegion = nameRegion(cjkRow, TASK_3);
+		const cjkRegion = nameRegion(cjkRow);
 		expect(cjkRegion).toMatch(/^中+\.\.\. +$/);
 		expect(visibleWidth(cjkRegion)).toBe(31);
 		expect(cjkRow).not.toContain(cjkName);
@@ -705,8 +749,8 @@ describe("SubagentProgressManager — aligned columns in widget rows", () => {
 
 		// The truncated row keeps the same name-region width as the untruncated
 		// rows, so truncation does not break display-column alignment.
-		expect(visibleWidth(nameRegion(coderRow, TASK_1))).toBe(31);
-		expect(visibleWidth(nameRegion(emojiRow, TASK_2))).toBe(31);
+		expect(visibleWidth(nameRegion(coderRow))).toBe(31);
+		expect(visibleWidth(nameRegion(emojiRow))).toBe(31);
 		expect(visibleWidth(cjkRegion)).toBe(31);
 
 		// No rendered line may exceed the requested widget width.
@@ -797,5 +841,221 @@ describe("SubagentProgressManager — 最近进度时间（cancel 质询的 last
 		manager.unregister("s1");
 
 		expect(query.call(manager, "s1")).toBeUndefined();
+	});
+});
+
+describe("SubagentProgressManager — uuid 折叠标签与点击展开（红阶段契约）", () => {
+	let mockTheme: ReturnType<typeof createMockTheme>;
+
+	// 36 字符 uuid v7 形 taskId：TASK_A / TASK_B 前 8 位相同（并行派发的常态），
+	// TASK_C 前 8 位不同。
+	const TASK_A = "019ffdd3-3eb5-733d-b481-a53e5292bd60";
+	const TASK_B = "019ffdd3-3eb5-733d-b481-a53e5292bd61";
+	const TASK_C = "019ffdd4-2ac6-744e-9f6d-8de1c3e4bd70";
+
+	/** uuid 命中区的起点（0-based 显示列）。 */
+	const uuidHitStart = () => visibleWidth(TID_PREFIX);
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		mockTheme = createMockTheme();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	/** 注册单个任务并推进到首帧。 */
+	function setupSingle(taskId: string, name = "researcher") {
+		const manager = new SubagentProgressManager();
+		const ctx = createMockCtx();
+		manager.register(ctx, taskId, name);
+		vi.advanceTimersByTime(1000);
+		return { manager, ctx };
+	}
+
+	it("should render the uuid collapsed to its first 8 chars plus '...' by default", () => {
+		const { manager, ctx } = setupSingle(TASK_A);
+
+		const row = renderLastWidget(ctx.ui.setWidget, mockTheme, 120)[1];
+
+		expect(row).toContain(`${TASK_A.slice(0, 8)}...`);
+		expect(row).not.toContain(TASK_A);
+
+		manager.unregister(TASK_A);
+	});
+
+	it("should render exactly '019ffdd3...' for a single row with no prefix conflict", () => {
+		const { manager, ctx } = setupSingle(TASK_A);
+
+		const row = renderLastWidget(ctx.ui.setWidget, mockTheme, 120)[1];
+
+		expect(tidCell(row)).toBe("019ffdd3...");
+		expect(tidCell(row)).toBe(shortLabel(TASK_A));
+
+		manager.unregister(TASK_A);
+	});
+
+	it("should use 'slice(0,8)...slice(-4)' on every row when two rows share the first 8 chars", () => {
+		const manager = new SubagentProgressManager();
+		const ctx = createMockCtx();
+		manager.register(ctx, TASK_A, "alpha");
+		vi.advanceTimersByTime(1000);
+		manager.register(ctx, TASK_B, "beta");
+		vi.advanceTimersByTime(1000);
+
+		const dataLines = renderLastWidget(ctx.ui.setWidget, mockTheme, 120).slice(1, -1);
+		const cells = dataLines.map(tidCell);
+
+		expect(cells).toEqual(["019ffdd3...bd60", "019ffdd3...bd61"]);
+		expect(cells).toEqual([conflictLabel(TASK_A), conflictLabel(TASK_B)]);
+		// 同一帧内所有标签等长，列位置不会错位。
+		expect(new Set(cells.map((c) => visibleWidth(c))).size).toBe(1);
+
+		manager.unregister(TASK_A);
+		manager.unregister(TASK_B);
+	});
+
+	it("should keep the short label on both rows when their first 8 chars differ", () => {
+		const manager = new SubagentProgressManager();
+		const ctx = createMockCtx();
+		manager.register(ctx, TASK_A, "alpha");
+		vi.advanceTimersByTime(1000);
+		manager.register(ctx, TASK_C, "gamma");
+		vi.advanceTimersByTime(1000);
+
+		const dataLines = renderLastWidget(ctx.ui.setWidget, mockTheme, 120).slice(1, -1);
+
+		expect(dataLines.map(tidCell)).toEqual([shortLabel(TASK_A), shortLabel(TASK_C)]);
+
+		manager.unregister(TASK_A);
+		manager.unregister(TASK_C);
+	});
+
+	it("should keep the taskId cell empty for a taskless row", () => {
+		const { manager, ctx } = setupSingle("");
+
+		const row = renderLastWidget(ctx.ui.setWidget, mockTheme, 120)[1];
+
+		expect(tidCell(row)).toBe("");
+
+		manager.unregister("");
+	});
+
+	it("should expand the row to the full taskId on a uuid-cell click and refresh immediately", () => {
+		const { manager, ctx } = setupSingle(TASK_A);
+		const width = 120;
+		const component = lastComponent(ctx.ui.setWidget, mockTheme);
+		expect(tidCell(component.render(width)[1])).toBe(shortLabel(TASK_A));
+
+		ctx.ui.setWidget.mockClear();
+		const result = component.handleMouse?.(makeClick({ x: uuidHitStart(), y: 1, width }));
+
+		expect(result, "uuid 区点击应被消费").toEqual({ handled: true });
+		// 点击后立即 refresh（不等 1Hz 定时器），因此已重注册 widget 工厂。
+		expect(ctx.ui.setWidget).toHaveBeenCalledWith(WIDGET_KEY, expect.any(Function));
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1])).toBe(TASK_A);
+
+		manager.unregister(TASK_A);
+	});
+
+	it("should collapse back to the short label when the expanded row's uuid cell is clicked again", () => {
+		const { manager, ctx } = setupSingle(TASK_A);
+		const width = 120;
+
+		lastComponent(ctx.ui.setWidget, mockTheme).handleMouse?.(makeClick({ x: uuidHitStart(), y: 1, width }));
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1])).toBe(TASK_A);
+
+		const expanded = lastComponent(ctx.ui.setWidget, mockTheme);
+		const result = expanded.handleMouse?.(makeClick({ x: uuidHitStart(), y: 1, width }));
+
+		expect(result, "展开态的 uuid 区点击应被消费").toEqual({ handled: true });
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1])).toBe(shortLabel(TASK_A));
+
+		manager.unregister(TASK_A);
+	});
+
+	it("should keep the row expanded across 1Hz refreshes", () => {
+		const { manager, ctx } = setupSingle(TASK_A);
+		const width = 120;
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1]), "首帧应折叠").toBe(shortLabel(TASK_A));
+
+		lastComponent(ctx.ui.setWidget, mockTheme).handleMouse?.(makeClick({ x: uuidHitStart(), y: 1, width }));
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1])).toBe(TASK_A);
+
+		vi.advanceTimersByTime(1000);
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1])).toBe(TASK_A);
+
+		vi.advanceTimersByTime(1000);
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1])).toBe(TASK_A);
+
+		manager.unregister(TASK_A);
+	});
+
+	it("should collapse again after unregister and re-register of the same taskId", () => {
+		const { manager, ctx } = setupSingle(TASK_A);
+		const width = 120;
+
+		lastComponent(ctx.ui.setWidget, mockTheme).handleMouse?.(makeClick({ x: uuidHitStart(), y: 1, width }));
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1])).toBe(TASK_A);
+
+		manager.unregister(TASK_A);
+		manager.register(ctx, TASK_A, "researcher");
+		vi.advanceTimersByTime(1000);
+
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1])).toBe(shortLabel(TASK_A));
+
+		manager.unregister(TASK_A);
+	});
+
+	it("should not toggle when the click lands on the separator space right after the uuid cell", () => {
+		const { manager, ctx } = setupSingle(TASK_A);
+		const width = 120;
+		const separatorX = uuidHitStart() + visibleWidth(shortLabel(TASK_A));
+
+		const result = lastComponent(ctx.ui.setWidget, mockTheme).handleMouse?.(
+			makeClick({ x: separatorX, y: 1, width }),
+		);
+
+		expect(result, "uuid 区之后的分隔空格不得被消费").toBeUndefined();
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1])).toBe(shortLabel(TASK_A));
+
+		manager.unregister(TASK_A);
+	});
+
+	it("should toggle when the click lands on the last cell of the collapsed uuid label", () => {
+		const { manager, ctx } = setupSingle(TASK_A);
+		const width = 120;
+		const lastCellX = uuidHitStart() + visibleWidth(shortLabel(TASK_A)) - 1;
+
+		const result = lastComponent(ctx.ui.setWidget, mockTheme).handleMouse?.(
+			makeClick({ x: lastCellX, y: 1, width }),
+		);
+
+		expect(result, "折叠标签末格（区间的右开端点 - 1）应命中").toEqual({ handled: true });
+		expect(tidCell(renderLastWidget(ctx.ui.setWidget, mockTheme, width)[1])).toBe(TASK_A);
+
+		manager.unregister(TASK_A);
+	});
+
+	it("should expand only the clicked row when several rows share the same first 8 chars", () => {
+		const manager = new SubagentProgressManager();
+		const ctx = createMockCtx();
+		const width = 120;
+		manager.register(ctx, TASK_A, "alpha");
+		vi.advanceTimersByTime(1000);
+		manager.register(ctx, TASK_B, "beta");
+		vi.advanceTimersByTime(1000);
+		const dataLinesBefore = renderLastWidget(ctx.ui.setWidget, mockTheme, width).slice(1, -1);
+		expect(dataLinesBefore.map(tidCell)).toEqual([conflictLabel(TASK_A), conflictLabel(TASK_B)]);
+
+		lastComponent(ctx.ui.setWidget, mockTheme).handleMouse?.(makeClick({ x: uuidHitStart(), y: 1, width }));
+
+		const dataLinesAfter = renderLastWidget(ctx.ui.setWidget, mockTheme, width).slice(1, -1);
+		expect(tidCell(dataLinesAfter[0])).toBe(TASK_A);
+		expect(tidCell(dataLinesAfter[1])).toBe(conflictLabel(TASK_B));
+
+		manager.unregister(TASK_A);
+		manager.unregister(TASK_B);
 	});
 });
