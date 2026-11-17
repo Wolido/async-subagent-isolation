@@ -1590,7 +1590,7 @@ export async function editAgentConfig(deps: {
 			const fieldOptions: string[] = [
 				`description — ${truncate(live.description.replace(/\s+/g, " ").trim(), 60)}`,
 				`tools — ${live.tools && live.tools.length > 0 ? live.tools.join(", ") : "(all)"}`,
-				`skills — ${live.skills && live.skills.length > 0 ? live.skills.join(", ") : "(default)"}`,
+				`skills — ${live.skills && live.skills.length > 0 ? live.skills.join(", ") : "(none)"}`, // 无 skills 键 = 不加载任何 skill
 				`body — ${truncate(bodySummary, 60) || "(empty)"}`,
 				// model & thinking 合并为一项：同一选项含两 key、两槽位值与各自来
 				// 源（未配置槽位占位符）；经 indexOf 映射回 fields，永不进入写入值。
@@ -1802,7 +1802,8 @@ function yamlScalar(value: string): string {
  * Parse an agent definition file. Same semantics as loadAgentsFromDir
  * (parseFrontmatter + non-empty name/description; skills key present-but-empty
  * means [], absent means undefined), but returns a result object instead of
- * warn-and-skip, and never throws.
+ * warn-and-skip, and never throws. 两种形态都不加载任何 skill：spawn 时恒定
+ * 传 --no-skills，只有非空列表才逐条附加 --skill。
  */
 export function readAgentFile(
 	filePath: string,
@@ -1833,6 +1834,7 @@ export function readAgentFile(
 	}
 	const tools = parseListField(frontmatter.tools);
 	const hasSkills = "skills" in frontmatter;
+	// undefined（无 skills 键）与 []（键存在但为空）等价：都不加载任何 skill。
 	const skills = hasSkills ? parseListField(frontmatter.skills) ?? [] : undefined;
 	return {
 		ok: true,
@@ -1846,8 +1848,9 @@ export function readAgentFile(
 
 /**
  * Surgically patch an agent definition file: replace the `^key:` line value,
- * delete the line (tools/skills patched with ""), or append at the end of the
- * frontmatter block — never a whole-file re-serialization, so untouched
+ * delete the line (tools/skills patched with "" — for skills an absent key now
+ * means "load no skill", not a fallback to pi's default discovery), or append
+ * at the end of the frontmatter block — never a whole-file re-serialization, so untouched
  * frontmatter lines (including unknown keys) and the body section stay
  * byte-identical. name 是只读身份标识（改名功能已移除）：任何含 name 的
  * patch 整体拒绝（合法新名也拒绝、混合 patch 不半写、字节不变、目录零改
@@ -2964,31 +2967,32 @@ async function runSingleAgent(
 	// process cwd.
 	const effectiveCwd = defaultCwd;
 
-	// MODIFIED: inject per-agent skill isolation
+	// Skill isolation: --no-skills is unconditional, so a child never falls
+	// back to pi's default skill discovery — no `skills` field (undefined),
+	// an empty list and a declared list all switch discovery off, and
+	// --skill only adds the declared entries.
 	const skillWarnings: string[] = [];
-	if (agent.skills !== undefined) {
-		args.push("--no-skills");
-		if (agent.skills.length > 0) {
-			for (const skillPath of agent.skills) {
-				const resolved = skillPath.startsWith("~/")
-					? path.join(os.homedir(), skillPath.slice(2))
-					: path.isAbsolute(skillPath)
-						? skillPath
-						: path.resolve(effectiveCwd, skillPath);
+	args.push("--no-skills");
+	if (agent.skills && agent.skills.length > 0) {
+		for (const skillPath of agent.skills) {
+			const resolved = skillPath.startsWith("~/")
+				? path.join(os.homedir(), skillPath.slice(2))
+				: path.isAbsolute(skillPath)
+					? skillPath
+					: path.resolve(effectiveCwd, skillPath);
 
-				// Reject relative skill paths that escape effectiveCwd
-				if (!skillPath.startsWith("~/") && !path.isAbsolute(skillPath)) {
-					const rel = path.relative(effectiveCwd, resolved);
-					if (rel === ".." || rel.startsWith(".." + path.sep)) {
-						skillWarnings.push(
-							`[async-subagent-isolation] skill path "${skillPath}" resolves outside the agent base directory and was ignored.\n`,
-						);
-						continue;
-					}
+			// Reject relative skill paths that escape effectiveCwd
+			if (!skillPath.startsWith("~/") && !path.isAbsolute(skillPath)) {
+				const rel = path.relative(effectiveCwd, resolved);
+				if (rel === ".." || rel.startsWith(".." + path.sep)) {
+					skillWarnings.push(
+						`[async-subagent-isolation] skill path "${skillPath}" resolves outside the agent base directory and was ignored.\n`,
+					);
+					continue;
 				}
-
-				args.push("--skill", resolved);
 			}
+
+			args.push("--skill", resolved);
 		}
 	}
 

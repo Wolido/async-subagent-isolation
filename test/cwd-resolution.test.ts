@@ -381,4 +381,63 @@ describe("subagent cwd contract: the subprocess always runs in the session cwd",
 		expect(spawnCalls).toHaveLength(1);
 		expect(spawnCalls[0].options.cwd).toBe(sessionCwd);
 	});
+
+	// ── Skill isolation: an agent file without a `skills` field loads no skill ──
+	// Target semantics: the child never falls back to pi's default skill
+	// discovery — `--no-skills` is passed unconditionally, and `--skill` only for
+	// the declared entries.
+	it("should pass --no-skills and no --skill when the agent file omits the skills field", async () => {
+		// Arrange: the frontmatter has no `skills` key at all.
+		writeProjectAgent();
+
+		// Act
+		const result = await runSubagent();
+
+		// Assert: skills are switched off for the child instead of defaulting to
+		// full discovery.
+		expect(result.isError).toBeUndefined();
+		expect(spawnCalls).toHaveLength(1);
+		const { args } = spawnCalls[0];
+		expect(args).toContain("--no-skills");
+		expect(args.filter((a) => a === "--no-skills")).toHaveLength(1);
+		expect(flagValues(args, "--skill")).toEqual([]);
+	});
+
+	it("should keep --no-skills and emit --skill values in the declared order with the declared paths resolved", async () => {
+		// Arrange: one relative, one absolute and one home-relative entry.
+		const absoluteSkill = path.join(tmpBase, "abs-skill");
+		writeProjectAgent(["skills/helper", absoluteSkill, "~/home-skill"]);
+
+		// Act
+		const result = await runSubagent();
+
+		// Assert: isolation stays on and every declared entry resolves as before.
+		expect(result.isError).toBeUndefined();
+		expect(spawnCalls).toHaveLength(1);
+		const { args } = spawnCalls[0];
+		expect(args).toContain("--no-skills");
+		expect(flagValues(args, "--skill")).toEqual([
+			path.resolve(sessionCwd, "skills/helper"),
+			absoluteSkill,
+			path.join(os.homedir(), "home-skill"),
+		]);
+	});
+
+	it("should still pass --no-skills when a declared relative skill path escapes the session cwd", async () => {
+		// Arrange
+		writeProjectAgent(["../outside", "skills/ok"]);
+
+		// Act
+		const result = await runSubagent();
+
+		// Assert: the escaping entry is dropped with the usual warning while the
+		// in-bounds entry and the no-skills isolation remain in place.
+		expect(spawnCalls).toHaveLength(1);
+		const { args } = spawnCalls[0];
+		expect(args).toContain("--no-skills");
+		expect(flagValues(args, "--skill")).toEqual([path.resolve(sessionCwd, "skills/ok")]);
+		expect(result.details.results[0].stderr).toContain(
+			'skill path "../outside" resolves outside the agent base directory and was ignored',
+		);
+	});
 });

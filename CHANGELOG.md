@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.2] - 2026-11-17
+
+### Changed
+
+- **Breaking:** omitting the `skills` field from an agent definition's frontmatter now loads no skills, identical to `skills: []`. The child process now always passes `--no-skills`, and each listed skill is loaded with its own `--skill`. Previously a missing `skills` field skipped `--no-skills`, so the child fell back to pi's default full skill discovery and received every available skill. To give a subagent any skill, list it explicitly in `skills`. Docs (README and ADVANCED, both languages) now state the new semantics, including that deleting the `skills` key line through `/subagent-config` leaves the agent with no skills instead of restoring the default full set.
+
 ## [1.15.1] - 2026-11-16
 
 ### Changed

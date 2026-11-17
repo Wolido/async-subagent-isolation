@@ -119,7 +119,7 @@ pi --tools read,grep,find,ls,subagent \
 alias pp='pi --tools read,grep,find,ls,subagent --no-skills --append-system-prompt ~/.pi/agent/master.md --skill ~/.pi/agent/skills/brainstorming/'
 ```
 
-启动后直接说需求，例如“把认证中间件重构为 async/await”，主 agent 会自动派 `coder` 子 agent。子 agent（coder、writer）通过 frontmatter 的 `skills:` 字段自动加载各自 skill，无需命令行指定；项目级 agent 放 `.pi/agents/` 即可。
+启动后直接说需求，例如“把认证中间件重构为 async/await”，主 agent 会自动派 `coder` 子 agent。子 agent 只加载 agent 定义文件 frontmatter 里 `skills:` 显式列出的 skill，无需命令行指定。没写 `skills:` 字段与写 `skills: []` 等效，都是不加载任何 skill；要让子 agent 拥有技能，必须在 `skills` 里逐条列出。项目级 agent 放 `.pi/agents/` 即可。
 
 ---
 
@@ -394,7 +394,7 @@ TUI 模式下用 `/subagent-config` 统一管理子 agent 配置，全程交互�
 | 字段 | 编辑方式 |
 |------|----------|
 | `description` | 单行输入，输入框预填当前值；改后需 `/reload` 才刷新注入清单（legacy 模式的清单启动时缓存；名单模式清单每轮重建，不需 reload） |
-| `tools` / `skills` | 逗号分隔输入；输入空串即从 frontmatter 移除该 key |
+| `tools` / `skills` | 逗号分隔输入；输入空串即从 frontmatter 移除该 key。`skills` 的 key 被移除后该 agent 不加载任何 skill（与 `skills: []` 等效），不会回落到默认的全量技能发现 |
 | `body` | 在外部编辑器中编辑（`$EDITOR`，未设置回退 `$VISUAL`，再回退 vi）；取消、未改动、改完全空白都不写盘 |
 | `model & thinking` | 合并为一个编辑项：进入子流程先选动作——`edit model & thinking`（标注当前生效值与各自来源）/ `clear model & thinking (reset to frontmatter)`；edit 分支依次为 model 值步（`$models` 列表非空时从列表选择、为空时自由输入并预填生效值）→ thinking 值步（官方 7 级 + `not set` 选项，当前生效标 (current)）→ 写入目标（`this process` / `user` / `project`）→ 一次写入两字段；clear 分支选写入目标后整条覆盖清除，反馈 model 与 thinking 各自回退值 |
 
@@ -414,7 +414,7 @@ TUI 模式下用 `/subagent-config` 统一管理子 agent 配置，全程交互�
 
 ## 示例 skills
 
-`examples/pi/agent/skills/` 提供三个 skill：`brainstorming`（主 agent 规划）、`systematic-debugging`（coder）、`writing-clearly-and-concisely`（writer）。复制到 `~/.pi/agent/skills/`（用户级）或 `.pi/skills/`（项目级）即可；子 agent 在 frontmatter 用 `skills:` 声明自动加载，主 agent 用 `--skill` 标志加载。
+`examples/pi/agent/skills/` 提供三个 skill：`brainstorming`（主 agent 规划）、`systematic-debugging`（coder）、`writing-clearly-and-concisely`（writer）。复制到 `~/.pi/agent/skills/`（用户级）或 `.pi/skills/`（项目级）即可。子 agent 只加载 frontmatter `skills:` 里显式列出的 skill，省略该字段即不加载任何 skill；主 agent 用 `--skill` 标志加载。
 
 ---
 

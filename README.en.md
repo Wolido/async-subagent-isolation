@@ -119,7 +119,7 @@ This restricts the main agent to read-only tools plus `subagent` delegation (no 
 alias pp='pi --tools read,grep,find,ls,subagent --no-skills --append-system-prompt ~/.pi/agent/master.md --skill ~/.pi/agent/skills/brainstorming/'
 ```
 
-Then just say what you need — for example, "Refactor the auth middleware to use async/await." The main agent dispatches the `coder` subagent automatically. Subagents (`coder`, `writer`) load their own skills via the `skills:` frontmatter field — no CLI flag needed. For project-scoped agents, place them in `.pi/agents/`.
+Then just say what you need — for example, "Refactor the auth middleware to use async/await." The main agent dispatches the `coder` subagent automatically. A subagent loads only the skills listed explicitly in its frontmatter `skills:` field — no CLI flag needed. Omitting the field is identical to `skills: []`: the subagent loads no skill at all. To give a subagent a skill, list it in `skills`. For project-scoped agents, place them in `.pi/agents/`.
 
 ---
 
@@ -394,7 +394,7 @@ How each field is edited:
 | Field | How it is edited |
 |-------|------------------|
 | `description` | Single-line input prefilled with the current value; a successful edit asks for `/reload` to rebuild the injected roster (legacy mode caches the roster at startup; in list mode the roster is rebuilt every turn, so no reload is needed) |
-| `tools` / `skills` | Comma-separated input; an empty input removes the key from the frontmatter |
+| `tools` / `skills` | Comma-separated input; an empty input removes the key from the frontmatter. Once the `skills` key is gone, that agent loads no skills (identical to `skills: []`); it does not fall back to the default full skill discovery |
 | `body` | Opens in an external editor (`$EDITOR`, falling back to `$VISUAL`, then `vi`); cancel, unchanged, or whitespace-only results write nothing |
 | `model & thinking` | Merged into one edit item: the subflow opens with an action layer — `edit model & thinking` (annotated with the current effective values and their sources) / `clear model & thinking (reset to frontmatter)`; the edit branch walks the model value step (`$models` select when the list is non-empty, free input prefilled with the effective value otherwise) → thinking value step (pi's official 7 levels plus a `not set` option, the currently effective one marked `(current)`) → write target (`this process` / `user` / `project`) → one write-back for both fields; the clear branch picks a write target, removes the whole override entry and reports each field's fallback |
 
@@ -414,7 +414,7 @@ The flow supports ESC at every level: edit → field select → agent picker →
 
 ## Example skills
 
-`examples/pi/agent/skills/` ships three skills: `brainstorming` (main-agent planning), `systematic-debugging` (coder), and `writing-clearly-and-concisely` (writer). Copy them into `~/.pi/agent/skills/` (user scope) or `.pi/skills/` (project scope). Subagents load them automatically via the `skills:` frontmatter field; the main agent loads them with the `--skill` flag.
+`examples/pi/agent/skills/` ships three skills: `brainstorming` (main-agent planning), `systematic-debugging` (coder), and `writing-clearly-and-concisely` (writer). Copy them into `~/.pi/agent/skills/` (user scope) or `.pi/skills/` (project scope). A subagent loads only the skills its `skills:` frontmatter lists explicitly; omitting the field loads no skill. The main agent loads them with the `--skill` flag.
 
 ---
 
