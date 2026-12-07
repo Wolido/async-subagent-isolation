@@ -30,6 +30,7 @@ import {
 import { Box, Container, Input, Key, Markdown, matchesKey, SelectList, type SelectItem, Spacer, Text, truncateToWidth, visibleWidth, sliceByColumn } from "@earendil-works/pi-tui";
 import type { TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { createRexStatusReporter, isRexProgramStatusEnabled, type RexStatusReporter } from "./program-status.ts";
 import { appendChildPointer, CHILDREN_FILE_NAME } from "./web/children.ts";
 import { getGlobalServer, startWebServer } from "./web/server.ts";
 import type { WebServerHandle } from "./web/server.ts";
@@ -570,6 +571,65 @@ function loadDispatchConfig(cwd: string): DispatchConfig {
 	if (projectField?.present) return { present: true, roster: projectField.roster, shapeErrors: projectField.shapeErrors };
 	if (userField?.present) return { present: true, roster: userField.roster, shapeErrors: userField.shapeErrors };
 	return { present: false, roster: {}, shapeErrors: [] };
+}
+
+/**
+ * Read one config file's top-level `rexProgramStatus` boolean field. Returns
+ * undefined when the file is missing/unreadable, when its JSON is invalid, or
+ * when the field is absent/not a boolean — every one of those means "no
+ * opinion" and falls through to the next level (default: enabled).
+ */
+function readRexProgramStatusField(filePath: string): boolean | undefined {
+	let content: string;
+	try {
+		content = fs.readFileSync(filePath, "utf-8");
+	} catch {
+		return undefined;
+	}
+	try {
+		const parsed: unknown = JSON.parse(content.replace(/^\uFEFF/, ""));
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+		const value = (parsed as Record<string, unknown>).rexProgramStatus;
+		return typeof value === "boolean" ? value : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Resolve the `rexProgramStatus` switch for cwd with the same two-level lookup
+ * as the dispatch config: user-level (~/.pi/agent/subagent-isolation.json) plus
+ * the nearest project-level (.pi/subagent-isolation.json walking up from cwd).
+ * The project level wins; anything missing or invalid defaults to true.
+ */
+function loadRexProgramStatus(cwd: string): boolean {
+	let projectValue: boolean | undefined;
+	try {
+		let currentDir = cwd;
+		while (true) {
+			const candidate = path.join(currentDir, ".pi", "subagent-isolation.json");
+			if (fs.existsSync(candidate)) {
+				projectValue = readRexProgramStatusField(candidate);
+				break;
+			}
+			const parentDir = path.dirname(currentDir);
+			if (parentDir === currentDir) break;
+			currentDir = parentDir;
+		}
+	} catch {
+		projectValue = undefined;
+	}
+	if (projectValue !== undefined) return projectValue;
+	let userValue: boolean | undefined;
+	try {
+		const userDir = getAgentDir();
+		if (typeof userDir === "string" && userDir) {
+			userValue = readRexProgramStatusField(path.join(userDir, "subagent-isolation.json"));
+		}
+	} catch {
+		userValue = undefined;
+	}
+	return userValue ?? true;
 }
 
 /** Parse the PI_SUBAGENT_ALLOWED roster (comma-separated; unset == empty). */
@@ -3651,6 +3711,14 @@ export interface AsyncSubagentTask {
 export const taskRegistry = new Map<string, AsyncSubagentTask>();
 
 /**
+ * The status bridge owned by the current factory invocation (rebuilt on every
+ * /reload). Module-level so completeAsyncTask — a free function shared by both
+ * the resolve and reject branches of a dispatch — can reach it without a
+ * signature change.
+ */
+let activeRexStatusReporter: RexStatusReporter | undefined;
+
+/**
  * Cancel a running async subagent task: mark it cancelled, record who
  * cancelled it (for the envelope), and fire its abort controller — reusing
  * the SIGTERM -> 5s -> SIGKILL cascade in runSingleAgent. Shared by the
@@ -4650,6 +4718,13 @@ function completeAsyncTask(pi: ExtensionAPI, task: AsyncSubagentTask, result: Si
 		/* progress widget is non-critical */
 	}
 	taskRegistry.delete(task.taskId);
+	// Tell the terminal status bridge this task is over (success, failure,
+	// cancellation and timeout all end here). Best-effort by construction.
+	try {
+		activeRexStatusReporter?.markFinished(task.taskId);
+	} catch {
+		/* status reporting must never break a run */
+	}
 	// Release the live-result reference; an open /subagent-watch viewer keeps
 	// its own captured reference and freezes its view on the finish transition.
 	task.liveResult = undefined;
@@ -5162,6 +5237,48 @@ export default function (pi: ExtensionAPI) {
 	// as before; the depth gate inside execute() still blocks nested dispatch.
 	const factoryCwd = process.cwd();
 	const factoryDispatch = loadDispatchConfig(factoryCwd);
+	// Rex / OSC 7501 program status bridge: core reports `done` at
+	// agent_settled even while background subagents still run, so we shadow its
+	// state and report `working` while tasks are in flight. Read once per
+	// factory, like the dispatch snapshot.
+	const rexProgramStatusSetting = loadRexProgramStatus(factoryCwd);
+	// Last `ctx.mode` seen by an event handler; program status is TUI-only.
+	let rexMode: string | undefined;
+	const rexStatusReporter = createRexStatusReporter({
+		write: (sequence) => {
+			try {
+				process.stdout.write(sequence);
+			} catch {
+				/* status reporting must never break a run */
+			}
+		},
+		isEnabled: () => {
+			try {
+				return isRexProgramStatusEnabled({
+					mode: rexMode ?? "",
+					settingEnabled: rexProgramStatusSetting,
+					env: process.env,
+				});
+			} catch {
+				return false;
+			}
+		},
+	});
+	activeRexStatusReporter = rexStatusReporter;
+	// Extension-owned fullscreen viewers (/subagent-result, /subagent-watch) call
+	// `ui.custom` without a `blockedKind`, so core never reports `blocked` for
+	// them; only their `ui_prompt_start` / `ui_prompt_end` pair fires. Those
+	// spans must not be treated as a blocked window, or the in-flight `working`
+	// report would be suppressed for as long as the viewer is open.
+	let rexNonBlockingPromptDepth = 0;
+	const withNonBlockingPrompt = async <T>(open: () => Promise<T>): Promise<T> => {
+		rexNonBlockingPromptDepth += 1;
+		try {
+			return await open();
+		} finally {
+			rexNonBlockingPromptDepth = Math.max(0, rexNonBlockingPromptDepth - 1);
+		}
+	};
 	// Startup validation runs only when the factory snapshot S carries a
 	// `dispatch` field. Every finding is reported one per line; any blocking
 	// finding fails closed (no subagent tool) while /subagent-dispatch stays
@@ -5615,6 +5732,11 @@ export default function (pi: ExtensionAPI) {
 						status: "running",
 					};
 					taskRegistry.set(effectiveSessionId, taskRecord);
+					try {
+						rexStatusReporter.markDispatched(effectiveSessionId);
+					} catch {
+						/* status reporting must never break a run */
+					}
 					runSingleAgent(
 						ctx.cwd,
 						agents,
@@ -6103,12 +6225,15 @@ export default function (pi: ExtensionAPI) {
 				// slot: the dock treats that slot as a layout leaf (render-only, no
 				// updateLayout) and clips its bottom; an overlay composites over the
 				// whole screen, capped at the terminal height by maxHeight.
-				await cmdCtx.ui.custom(
-					(tui, theme, _kb, done) => {
-						const viewer = createResultViewer({ text, taskId, theme, tui, onClose: () => done(undefined) });
-						return viewer.component;
-					},
-					{ overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "top-left", margin: 0 } },
+				// Read-only viewer: wrapped so its prompt span is not read as `blocked`.
+				await withNonBlockingPrompt(() =>
+					cmdCtx.ui.custom(
+						(tui, theme, _kb, done) => {
+							const viewer = createResultViewer({ text, taskId, theme, tui, onClose: () => done(undefined) });
+							return viewer.component;
+						},
+						{ overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "top-left", margin: 0 } },
+					),
 				);
 			} else {
 				console.log(`\n[subagent-result] taskId: ${taskId}\n\n${text}\n`);
@@ -6164,18 +6289,21 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			// Mounted as a fullscreen overlay, same mount options as
-			// /subagent-result (see createResultViewer for why overlay).
-			await cmdCtx.ui.custom(
-				(tui, theme, _kb, done) =>
-					createWatchViewer({
-						taskId,
-						taskText: task.task,
-						live: task.liveResult,
-						theme,
-						tui,
-						onClose: () => done(undefined),
-					}).component,
-				{ overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "top-left", margin: 0 } },
+			// /subagent-result (see createResultViewer for why overlay). Read-only
+			// viewer: wrapped so its prompt span is not read as `blocked`.
+			await withNonBlockingPrompt(() =>
+				cmdCtx.ui.custom(
+					(tui, theme, _kb, done) =>
+						createWatchViewer({
+							taskId,
+							taskText: task.task,
+							live: task.liveResult,
+							theme,
+							tui,
+							onClose: () => done(undefined),
+						}).component,
+					{ overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "top-left", margin: 0 } },
+				),
 			);
 		},
 	});
@@ -6304,6 +6432,126 @@ export default function (pi: ExtensionAPI) {
 		return { systemPrompt: `${event.systemPrompt}\n\n${agentPromptInjection}` };
 	});
 
+	// ---- Program status shadow events (best-effort; never throw) ----
+	// The shadow is an approximation of core's ProgramStatusReporter: same
+	// transitions, driven by the same events, minus core's private state.
+	// pi 1.0.x's ExtensionAPI types predate `compaction_end` and
+	// `agent_settled.aborted` while 1.8.0 emits both, so these handlers register
+	// through a loose signature instead of raising the peer minimum for two
+	// optional fields.
+	type RexStatusEvent = {
+		aborted?: boolean;
+		reason?: string;
+		errorMessage?: string;
+		message?: { role?: string; stopReason?: string; errorMessage?: string };
+	};
+	const onRexStatusEvent = pi.on?.bind(pi) as unknown as
+		| ((event: string, handler: (event: RexStatusEvent, ctx: { mode?: string }) => void) => unknown)
+		| undefined;
+	// Error text goes into the status message, which must stay single-line.
+	const rexErrorLine = (text: string | undefined): string | undefined => {
+		const line = (text ?? "").replace(/\s+/g, " ").trim();
+		return line || undefined;
+	};
+	// Local mirror of `agent_settled` -> runActive=false, so compaction_end can
+	// tell "core will report this run" from "core is resting".
+	let rexRunActive = false;
+
+	onRexStatusEvent?.("agent_start", (_event, ctx) => {
+		try {
+			rexMode = ctx.mode;
+			rexRunActive = true;
+			rexStatusReporter.setRunActive(true);
+		} catch {
+			/* status reporting must never break a run */
+		}
+	});
+
+	onRexStatusEvent?.("message_end", (event, ctx) => {
+		try {
+			rexMode = ctx.mode;
+			if (event.message?.role !== "assistant") return;
+			// Core's runResult: an errored turn rests in `error` (with the first
+			// line of the error), everything else in `done`.
+			if (event.message.stopReason === "error") {
+				rexStatusReporter.setResting("error", rexErrorLine(event.message.errorMessage));
+			} else {
+				rexStatusReporter.setResting("done");
+			}
+		} catch {
+			/* status reporting must never break a run */
+		}
+	});
+
+	onRexStatusEvent?.("compaction_start", (_event, ctx) => {
+		try {
+			rexMode = ctx.mode;
+			rexStatusReporter.setCompacting(true);
+		} catch {
+			/* status reporting must never break a run */
+		}
+	});
+
+	onRexStatusEvent?.("compaction_end", (event, ctx) => {
+		try {
+			// Always clear the compacting shadow first: core owned the status for
+			// the whole phase, so we must be allowed to re-write afterwards.
+			rexStatusReporter.setCompacting(false);
+			rexMode = ctx.mode;
+			// While a run is active core itself reports it; only an idle
+			// compaction updates the resting state.
+			if (rexRunActive) return;
+			if (event.aborted) {
+				rexStatusReporter.setResting("idle");
+			} else if (event.reason === "manual") {
+				rexStatusReporter.setResting(
+					event.errorMessage ? "error" : "done",
+					rexErrorLine(event.errorMessage),
+				);
+			}
+		} catch {
+			/* status reporting must never break a run */
+		}
+	});
+
+	onRexStatusEvent?.("agent_settled", (event, ctx) => {
+		try {
+			rexMode = ctx.mode;
+			// Order matters: an aborted run rests in `idle`, a completed one keeps
+			// whatever message_end decided. Settle the run only after that.
+			if (event.aborted) rexStatusReporter.setResting("idle");
+			rexRunActive = false;
+			rexStatusReporter.setRunActive(false);
+		} catch {
+			/* status reporting must never break a run */
+		}
+	});
+
+	// Only dialogs opened by extensions are observable; pi's built-in dialogs
+	// have no event (documented blind spot). Nested/overlapping prompts collapse
+	// into one outer span, so count them.
+	onRexStatusEvent?.("ui_prompt_start", (_event, ctx) => {
+		try {
+			rexMode = ctx.mode;
+			// Our own read-only viewers emit this pair too (see
+			// withNonBlockingPrompt) but do not make core report `blocked`.
+			if (rexNonBlockingPromptDepth > 0) return;
+			rexStatusReporter.beginBlocked();
+		} catch {
+			/* status reporting must never break a run */
+		}
+	});
+
+	onRexStatusEvent?.("ui_prompt_end", (_event, ctx) => {
+		try {
+			rexMode = ctx.mode;
+			if (rexNonBlockingPromptDepth > 0) return;
+			rexStatusReporter.endBlocked();
+		} catch {
+			/* status reporting must never break a run */
+		}
+	});
+
 	// Kill all in-flight background subagents when the session goes away
 	// (quit / reload / session switch).
 	pi.on?.("session_shutdown", async () => {
@@ -6332,6 +6580,13 @@ export default function (pi: ExtensionAPI) {
 				}
 				spawnShutdownEscalationHelper(proc);
 			}
+		}
+		// Drop the status bridge's bookkeeping: the tasks above are being killed
+		// and the terminal should not be left reporting `working` for them.
+		try {
+			rexStatusReporter.reset();
+		} catch {
+			/* status reporting must never break shutdown */
 		}
 	});
 

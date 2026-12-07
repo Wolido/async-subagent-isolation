@@ -284,6 +284,37 @@ User runs /subagent-result <taskId> to read the full output
 
 ---
 
+## Rex / terminal status
+
+In a terminal that supports the Program Status Protocol (OSC 7501), such as a Rex block, a program can tell the terminal whether it is working, waiting on the user, done, or failed. pi reports `done` as soon as an agent turn settles; but an async subagent is a separate process, so background tasks are usually still running when the main agent's turn ends, and the terminal reads pi as finished. The extension therefore overwrites that status with `working` whenever the main agent is idle and async tasks are still in flight:
+
+| Reported state | When it is written |
+|----------------|--------------------|
+| `working` | The main agent's turn has settled (or has not started yet) and async tasks are in flight; the msg is `1 subagent running` / `N subagents running`, or `completed/total subagents · N running` once some tasks have finished |
+| `done` / `idle` / `error` | Restores the main agent's own resting state when the in-flight count reaches zero: `done` for a normal end, `idle` for an interrupted run, `error` for a failed turn (the msg is the first line of the error) |
+| `blocked` | Reported by pi core while a dialog is open; the extension does not overwrite it |
+
+Writes happen only at state transitions: dispatch, task end (success/failure/cancel/timeout), run start and settle, compaction end, and extension dialog open/close. Nothing is re-written periodically and nothing is polled — a periodic re-write would clobber core's own `blocked` (waiting for authorization) and `done`; the only scheduling is a one-shot `setImmediate` deferred write (see below), which lands after the current event-loop stack drains once a transition has queued it.
+
+The write itself is deferred until the current event-loop stack has drained (Node `setImmediate`): core writes its own report synchronously in the same tick, so we have to land after it — otherwise core's `agent_settled` `done` overwrites our `working`. Several transitions inside one tick coalesce into a single write of the final status, and turning the channel off or calling `reset` drops any queued report. The terminal status therefore lags by at most one event-loop tick.
+
+Switch and preconditions:
+
+- Effective in TUI mode only; `print` / `json` / `rpc` modes write nothing.
+- Enabled by default. A top-level `"rexProgramStatus": false` in `subagent-isolation.json` (user level `~/.pi/agent/` and the nearest project level `.pi/`, the same file and lookup as `dispatch`) turns it off; the project level wins over the user level.
+- `PI_PROGRAM_STATUS=0` turns it off too. When unset the extension still writes: a terminal that does not understand OSC 7501 ignores unknown sequences.
+
+Known blind spots:
+
+- Only **blocking** dialogs the extension itself opens are observable through `ui_prompt_start` / `ui_prompt_end`; pi's built-in dialogs emit no such event, so while one is open the extension does not know the main agent is blocked.
+- Conversely, `/subagent-result` and `/subagent-watch` open read-only fullscreen viewers (no `blockedKind`), and core never reports `blocked` for them, so the extension excludes them from blocked windows: while a viewer is open, in-flight tasks still show `working`.
+- The extension's own **non-blocking** prompts (the select / input wrappers in `/subagent-config`, the task picker, and other `ui.custom` calls without a `blockedKind`) also fire `ui_prompt_start` / `ui_prompt_end`. Core never reports `blocked` for them, yet the extension currently still treats them as a dialog being open: no status is updated while they are open, so the running count / progress may be briefly stale, and the next write happens as soon as they close. Read-only fullscreen viewers (`/subagent-result`, `/subagent-watch`) are explicitly excluded and unaffected.
+- The restore report carries only `state` and `app=pi`, never core's session-name msg (e.g. a restored `done` omits the `msg` field). This is deliberate: we only own the state itself; the session-name wording is left for core's next report.
+- That is why the strategy is "write only on transitions, never periodically". At every transition where core may have written the terminal itself (run start/settle, dialog open/close, compaction) the extension invalidates its dedupe cache, so the next event re-writes even an identical status — if core re-wrote its resting state after a dialog closed, the next transition puts `working` back. While compaction runs the extension stays completely silent and lets core report `working` / `Compacting context`, then refreshes right after it ends.
+- All status reporting is best-effort — a failed write never affects dispatch or completion.
+
+---
+
 ## Tools and commands
 
 ### Tools (for the main agent)

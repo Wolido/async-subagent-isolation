@@ -284,6 +284,37 @@ uuid 默认折叠为前 8 位加 `...`，点击 uuid 切换展开/收起。点�
 
 ---
 
+## Rex / 终端状态
+
+在支持 Program Status Protocol（OSC 7501）的终端里（例如 Rex 的 block），程序可以告诉终端自己正在工作、在等用户、已完成还是出错。pi 自己在 agent 回合结束时就上报 `done`；但异步子 agent 是独立进程，主 agent 的回合结束时子任务往往还在跑，终端于是误以为 pi 已经结束。本扩展因此在「主 agent 空闲且仍有在途异步子任务」时改写为 `working`：
+
+| 上报状态 | 何时写出 |
+|----------|----------|
+| `working` | 主 agent 回合已结束（或尚未开始）且存在在途异步子任务；msg 为 `1 subagent running` / `N subagents running`，有完成进度后为 `completed/total subagents · N running` |
+| `done` / `idle` / `error` | 在途任务归零后恢复主 agent 自己的 resting 状态：正常结束 `done`、被中断 `idle`、回合出错 `error`（msg 为该错误的首行） |
+| `blocked` | 由 pi 核心在弹出对话框时上报，扩展此时不覆盖 |
+
+只在状态切换点写：派单、任务结束（成功/失败/取消/超时）、回合开始与 settle、压缩结束、扩展对话框开/关。没有周期性重写，也没有轮询——周期性重写会盖掉核心自己的 `blocked`（等用户授权）与 `done`；唯一的「定时」是一次性的 `setImmediate` 延迟写（见下），在状态切换后排到当前事件循环栈排空之后落地。
+
+写报文本身也会延后到当前事件循环栈排空之后（Node `setImmediate`）才落地：核心在同一个 tick 里同步写它自己的报文，我们必须排在它后面，否则核心 `agent_settled` 的 `done` 会盖掉我们的 `working`。同一 tick 内多次状态切换合并为一次写（只写最终状态），关闭通道或 `reset` 会丢弃尚未落地的待写报文。因此终端状态最多延迟一个事件循环 tick 才更新。
+
+开关与生效条件：
+
+- 只在 TUI 模式生效；`print` / `json` / `rpc` 模式不写。
+- 默认开启。在 `subagent-isolation.json`（用户级 `~/.pi/agent/` 与就近项目级 `.pi/`，与 `dispatch` 同一个文件、同一套查找方式）顶层写 `"rexProgramStatus": false` 可关闭，项目级覆盖用户级。
+- `PI_PROGRAM_STATUS=0` 同样关闭。未设置时仍会写：不认识 OSC 7501 的终端会忽略未知序列。
+
+已知盲点：
+
+- 只有扩展自己打开的**阻塞式**对话框会经 `ui_prompt_start` / `ui_prompt_end` 被观察到，pi 内置对话框没有对应事件，这段时间扩展并不知道主 agent 处于 blocked。
+- 反过来，`/subagent-result` 与 `/subagent-watch` 打开的是只读全屏 viewer（不传 `blockedKind`），核心不会为它们上报 `blocked`，因此扩展把它们排除在 blocked 区间之外：viewer 打开期间，在途任务照样显示 `working`。
+- 扩展自己的**非阻塞**交互提示（`/subagent-config` 里的 select / input 包装、任务选择器这类不传 `blockedKind` 的 `ui.custom`）同样会触发 `ui_prompt_start` / `ui_prompt_end`。核心不会为它们上报 `blocked`，但扩展目前仍按「对话框打开中」处理：这段时间不更新状态，子任务数量/进度可能短暂陈旧，关闭后立即补写。只读全屏 viewer（`/subagent-result`、`/subagent-watch`）已显式排除，不受此影响。
+- 恢复报文只带 `state` 与 `app=pi`，不带核心的会话名 msg（例如恢复 `done` 时 `msg` 段省略）。这是有意的：我们只负责状态本身，会话名等文案留给核心下一次自行上报带回。
+- 因此采用「只在状态切换时写、不做周期性重写」的策略。凡是核心可能自己写过终端的转移点（回合开始/结束、对话框开关、压缩），扩展都会让去重缓存失效，下一次即使算出相同状态也会重写——核心在对话框关闭后重写了 resting 状态，下一次转移事件就会把 `working` 补回。压缩期间扩展完全静默，由核心报 `working` / `Compacting context`，压缩结束后立即补写。
+- 状态上报全程 best-effort，写失败不影响派单与完成流程。
+
+---
+
 ## 工具与命令面
 
 ### 工具（主 agent 使用）

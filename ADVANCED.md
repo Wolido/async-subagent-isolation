@@ -90,6 +90,10 @@ Delegate tasks to these specialized subagents via the `subagent` tool:
 
 `model` 须为非空字符串；`thinking` 须为下表中的合法等级（大小写敏感），非法值会被忽略。
 
+### 终端状态开关（rexProgramStatus）
+
+同一份 `subagent-isolation.json` 的顶层还有一个布尔字段 `rexProgramStatus`（默认 `true`），控制是否向终端上报 「主 agent 空闲、但仍有异步子任务在跑」 的 `working` 状态（OSC 7501）。写 `false` 即关闭；项目级覆盖用户级，未配置或非布尔值都按默认开启处理。恢复报文只含 `state` 与 `app=pi`，不带核心的会话名 `msg`（恢复 `done` 时 `msg` 段省略），这是有意为之；压缩期间（`compaction_start` … `compaction_end`）扩展不写，由核心自己报 `working` / `Compacting context`，压缩结束后立即补写。另有一处如实说明：扩展自己的**非阻塞**交互提示（`/subagent-config` 的 select / input 包装、任务选择器这类不传 `blockedKind` 的 `ui.custom`）也会触发 `ui_prompt_start` / `ui_prompt_end`，核心不会为它们上报 `blocked`，但扩展目前仍按「对话框打开中」处理，这段时间不更新状态（数量/进度可能短暂陈旧），关闭后立即补写；只读全屏 viewer（`/subagent-result`、`/subagent-watch`）已显式排除，不受此影响。写报文本身会延后到当前事件循环栈排空之后（Node `setImmediate`）才落地，同一 tick 内多次状态切换合并为一次写（只写最终状态），因此核心同 tick 的写入先落地、终端状态最多延迟一个事件循环 tick；通道关闭或 `reset()` 会取消已排程的 flush、丢弃待写报文，不留任何句柄。语义、状态映射与已知盲点见 [README.md](README.md) 的「Rex / 终端状态」。
+
 ### thinking 可选值
 
 | 值 | 含义 |
@@ -629,6 +633,7 @@ widget 行中的 taskId 默认折叠成前 8 位（同帧内前 8 位冲突时�
 | `PI_SUBAGENT_HARD_TIMEOUT_MS` | `0`（禁用） | 单次调用的绝对最大运行时长。设为正数（毫秒）启用。 |
 | `PI_SUBAGENT_ALLOWED` | —（未设置=空） | 父进程注入给子 agent 的派发名单（逗号分隔），子 agent 进程的生效名单以此为准；未设置或为空表示空名单。 |
 | `PI_SUBAGENT_SHUTDOWN_KILL_GRACE_MS` | `5000` | session_shutdown 时先 `SIGTERM`，再由 detached 辅助进程在宽限期后补 `SIGKILL`；上界 24 小时，非法或越界值回退默认。 |
+| `PI_PROGRAM_STATUS` | —（未设置=可写） | 该变量由 pi-tui 定义，用于探测/控制 Program Status（OSC 7501）上报。`PI_PROGRAM_STATUS=0` 时本扩展一律不写程序状态；未设置时仍会写（`=1` 与未设置在本扩展看来没有区别）——本扩展不主动探测终端，不认识 OSC 7501 的终端会忽略未知序列。写与不写还须同时满足 TUI 模式与 `rexProgramStatus` 未关闭。 |
 
 ## 超时与终止
 

@@ -90,6 +90,10 @@ The top-level `$models` array is a reserved field (the `$` prefix avoids collisi
 
 `model` must be a non-empty string; `thinking` must be a valid level from the table below (case-sensitive). Invalid values are ignored.
 
+### Terminal status switch (rexProgramStatus)
+
+The same `subagent-isolation.json` also carries a top-level boolean `rexProgramStatus` (default `true`) that controls whether the extension reports the `working` status (OSC 7501) while the main agent is idle but async subagent tasks are still in flight. Set it to `false` to turn this off; the project level wins over the user level, and a missing or non-boolean value means the default (enabled). A restore report carries only `state` and `app=pi`, never core's session-name `msg` (a restored `done` omits the `msg` field) — that is deliberate. While compaction runs (`compaction_start` … `compaction_end`) the extension writes nothing and lets core report `working` / `Compacting context`, then refreshes right after it ends. One honest approximation: the extension's own **non-blocking** prompts (the select / input wrappers in `/subagent-config`, the task picker, and other `ui.custom` calls without a `blockedKind`) also fire `ui_prompt_start` / `ui_prompt_end`; core never reports `blocked` for them, yet the extension currently still treats them as a dialog being open, so no status is updated while they are open (the count / progress may be briefly stale) and the next write happens as soon as they close. Read-only fullscreen viewers (`/subagent-result`, `/subagent-watch`) are explicitly excluded and unaffected. The report write itself is deferred until the current event-loop stack has drained (Node `setImmediate`) and several transitions in one tick coalesce into one write of the final status, so core's same-tick write lands first and the terminal status lags by at most one event-loop tick; turning the channel off or calling `reset()` cancels the scheduled flush, drops the queued report and leaves no handle behind. For the state mapping and known blind spots, see "Rex / terminal status" in [README.en.md](README.en.md).
+
 ### Valid thinking levels
 
 | Value | Meaning |
@@ -629,6 +633,7 @@ These variables are propagated into every subagent process automatically:
 | `PI_SUBAGENT_HARD_TIMEOUT_MS` | `0` (disabled) | Absolute maximum runtime for a single call. Set a positive value (ms) to enable. |
 | `PI_SUBAGENT_ALLOWED` | — (unset = empty) | The dispatch roster the parent injects into a subagent (comma-separated); the subagent process's effective roster follows it. Unset or empty means an empty roster. |
 | `PI_SUBAGENT_SHUTDOWN_KILL_GRACE_MS` | `5000` | On session_shutdown, `SIGTERM` goes first, then a detached helper sends `SIGKILL` after the grace period; 24h upper bound — invalid or out-of-range values fall back to the default. |
+| `PI_PROGRAM_STATUS` | — (unset = may write) | Defined by pi-tui to probe/control Program Status (OSC 7501) reporting. With `PI_PROGRAM_STATUS=0` the extension never writes program status; when unset it still writes (`=1` and unset are indistinguishable to the extension) — the extension never probes the terminal, and a terminal that does not understand OSC 7501 ignores unknown sequences. Writing also requires TUI mode and `rexProgramStatus` not being off. |
 
 ## Timeouts and termination
 
