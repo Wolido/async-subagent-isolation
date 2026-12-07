@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.0] - 2026-12-07
+
+### Added
+
+- Rex / OSC 7501 program status bridge (`src/program-status.ts`): pi core reports `done` at `agent_settled`, so while async subagent tasks are still in flight a Rex terminal block read pi as finished. The extension now shadows core's program status and takes over the root record: while the main agent is settled and background tasks remain it reports `working` — with `N subagents running` (or `1 subagent running`), and `completed/total subagents · N running` once some tasks have finished — then restores the main agent's own `done` / `idle` / `error` (carrying the first line of the error text) once the in-flight count reaches zero. A new top-level `rexProgramStatus: false` in `subagent-isolation.json` (user and project level, same lookup as `dispatch`) turns the bridge off, as does `PI_PROGRAM_STATUS=0`; both default to enabled, the bridge is TUI-only, and all wiring is best-effort: a failing status write can never break dispatch, completion or shutdown.
+
+### Fixed
+
+- Program status writes are deferred and coalesced instead of inline: the actual `stdout` write lands from a one-shot `setImmediate` flush, after the current event-loop stack and microtasks are drained, so core's own same-tick `agent_start` / `agent_settled` report is written first and the extension's `working` overwrites it afterwards. Previously the extension wrote synchronously inside the same event handler and core's `done` immediately overwrote it, leaving a Rex block on `done` for the whole background run. Several status transitions inside one tick coalesce into a single write of the final status, and disabling the channel or `reset()` drops any queued report without leaving a handle behind.
+
+- Boundary notes: nothing is written while a run is active, while a **blocking** dialog opened by an extension is open (`ui_prompt_start` / `ui_prompt_end`), or while core is compacting (writes happen only at state transitions — dispatch, task finish, run start / settle, compaction, dialog open / close — with no periodic re-writes and no polling). Non-blocking pickers (`/subagent-config` select / input wrappers, task pickers) produce no core `blocked` report but are still treated as an open dialog, so the in-flight count may stay briefly stale while one is open and is written back as soon as the picker closes; read-only full-screen viewers (`/subagent-result`, `/subagent-watch`) are excluded from that window.
+
 ## [1.15.2] - 2026-11-17
 
 ### Changed
